@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Voice Prompter</title>
+<style>
+:root{color-scheme:dark;--bg:#000;--fg:#fff;--dim:#4a4a4a;--acc:#ffd60a;--pn:#1c1c1e;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+*,*:before,*:after{box-sizing:inherit}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--fg);font-family:-apple-system,system-ui,Helvetica,Arial,sans-serif}
+#setup{height:100%;display:flex;flex-direction:column;gap:12px;padding:16px;max-width:640px;margin:0 auto}
+h1{font-size:22px;margin:4px 0}
+textarea{flex:1;min-height:0;width:100%;background:var(--pn);color:var(--fg);border:1px solid #333;border-radius:12px;padding:12px;font-size:17px;font-family:inherit;resize:none}
+label{display:flex;align-items:center;gap:10px;font-size:15px}
+input[type=range]{flex:1}
+button{background:var(--pn);color:var(--fg);border:1px solid #333;border-radius:12px;padding:12px 16px;font-size:16px;font-family:inherit}
+button.go{background:var(--acc);color:#000;border:0;font-weight:700;font-size:19px;padding:16px}
+#prompter{display:none;position:fixed;inset:0;background:var(--bg);flex-direction:column}
+#bar{display:flex;gap:8px;align-items:center;padding:8px 12px;padding-top:calc(8px + env(safe-area-inset-top,0px));background:#0a0a0a;border-bottom:1px solid #222}
+#bar button{padding:8px 12px;font-size:15px}
+#st{flex:1;font-size:13px;color:#aaa;text-align:center}
+#stage{flex:1;overflow:hidden;position:relative}
+#text{padding:38vh 20px 70vh;font-weight:800;line-height:1.3;white-space:pre-wrap;word-wrap:break-word;text-align:center}
+#text span{color:var(--fg);transition:color .2s}
+#text span.d{color:var(--dim)}
+#text span.c{color:var(--acc)}
+#text.m{transform:scaleX(-1)}
+#hint{position:absolute;left:0;right:0;top:calc(38vh - 4px);height:0;border-top:2px solid rgba(255,214,10,.25);pointer-events:none}
+</style>
+</head>
+<body>
+<div id="setup">
+  <h1>Voice Prompter</h1>
+  <textarea id="script" placeholder="Paste your script here…"></textarea>
+  <label>Text size <input type="range" id="size" min="40" max="120" value="72"><span id="sv">72</span></label>
+  <label><input type="checkbox" id="mir"> Mirror text (for glass reflector)</label>
+  <button class="go" id="go">Start</button>
+</div>
+<div id="prompter">
+  <div id="bar">
+    <button id="back">✕</button>
+    <button id="sm">A−</button><button id="lg">A+</button>
+    <div id="st">Ready</div>
+    <button id="pz">Pause</button>
+  </div>
+  <div id="stage"><div id="hint"></div><div id="text"></div></div>
+</div>
+<script>
+var $=function(i){return document.getElementById(i)};
+var rec=null,running=false,ptr=0,spans=[],words=[],lock=null,lastDone=0,size=72;
+try{var s=localStorage.getItem('vp_script');if(s)$('script').value=s;var z=localStorage.getItem('vp_size');if(z){$('size').value=z;$('sv').textContent=z}}catch(e){}
+$('size').oninput=function(){$('sv').textContent=this.value};
+function norm(w){return w.toLowerCase().replace(/[’']/g,'').replace(/[^a-z0-9]/g,'')}
+function status(t){$('st').textContent=t}
+function build(){
+  var raw=$('script').value, t=$('text'), parts=raw.split(/(\s+)/);
+  t.innerHTML='';spans=[];words=[];
+  parts.forEach(function(p){
+    if(!p)return;
+    if(/^\s+$/.test(p)){t.appendChild(document.createTextNode(p));return}
+    var sp=document.createElement('span');sp.textContent=p;
+    var idx=spans.length;sp.onclick=function(){setPtr(idx,true)};
+    t.appendChild(sp);spans.push(sp);words.push(norm(p));
+  });
+  t.className=$('mir').checked?'m':'';
+  t.style.fontSize=size+'px';
+  ptr=0;lastDone=0;setPtr(0,true);
+}
+function setPtr(p,force){
+  ptr=Math.max(0,Math.min(p,spans.length));
+  for(var i=Math.min(lastDone,ptr);i<Math.max(lastDone,ptr)+1&&i<spans.length;i++){spans[i].className=i<ptr?'d':''}
+  for(var j=0;j<spans.length&&force;j++){spans[j].className=j<ptr?'d':''}
+  lastDone=ptr;
+  if(spans[ptr])spans[ptr].className='c';
+  scrollTo(ptr);
+}
+function scrollTo(i){
+  var el=spans[i];if(!el)return;
+  var st=$('stage'),y=el.offsetTop-st.clientHeight*0.38;
+  st.scrollTo({top:Math.max(0,y),behavior:'smooth'});
+}
+function match(tr){
+  var tail=tr.split(/\s+/).map(norm).filter(Boolean).slice(-6);
+  if(!tail.length)return;
+  var best=-1,bs=0,n=tail.length;
+  for(var p=Math.max(0,ptr-1);p<Math.min(words.length,ptr+30);p++){
+    var sc=0;
+    for(var k=0;k<n;k++){
+      var a=words[p-k],b=tail[n-1-k];
+      if(a!==undefined&&a===b)sc++;else break;
+    }
+    if(sc>bs||(sc===bs&&sc>0&&best>=0&&p<best)){bs=sc;best=p}
+  }
+  if(best>=0&&(bs>=2||(bs===1&&best-ptr<=3))&&best+1>ptr){setPtr(best+1)}
+}
+function startRec(){
+  var SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+  if(!SR){status('Speech recognition not supported in this browser');return}
+  rec=new SR();rec.continuous=true;rec.interimResults=true;rec.lang='en-GB';
+  rec.onstart=function(){status('Listening…')};
+  rec.onresult=function(e){var t='';for(var i=0;i<e.results.length;i++)t+=e.results[i][0].transcript+' ';match(t)};
+  rec.onerror=function(e){
+    if(e.error==='not-allowed'||e.error==='service-not-allowed'){running=false;status('Mic blocked – allow microphone access')}
+  };
+  rec.onend=function(){if(running)setTimeout(function(){try{rec.start()}catch(e){}},150)};
+  try{rec.start()}catch(e){status('Could not start mic')}
+}
+async function wake(){try{lock=await navigator.wakeLock.request('screen')}catch(e){}}
+function begin(){
+  try{localStorage.setItem('vp_script',$('script').value);localStorage.setItem('vp_size',$('size').value)}catch(e){}
+  size=+$('size').value;
+  if(!$('script').value.trim())return;
+  $('setup').style.display='none';$('prompter').style.display='flex';
+  build();running=true;$('pz').textContent='Pause';startRec();wake();
+}
+function stop(){running=false;try{rec&&rec.abort()}catch(e){}try{lock&&lock.release()}catch(e){}}
+$('go').onclick=begin;
+$('back').onclick=function(){stop();$('prompter').style.display='none';$('setup').style.display='flex'};
+$('pz').onclick=function(){
+  if(running){running=false;try{rec.abort()}catch(e){}$('pz').textContent='Resume';status('Paused')}
+  else{running=true;$('pz').textContent='Pause';startRec()}
+};
+$('sm').onclick=function(){size=Math.max(30,size-6);$('text').style.fontSize=size+'px';setTimeout(function(){scrollTo(ptr)},50)};
+$('lg').onclick=function(){size=Math.min(160,size+6);$('text').style.fontSize=size+'px';setTimeout(function(){scrollTo(ptr)},50)};
+document.addEventListener('visibilitychange',function(){if(!document.hidden&&running)wake()});
+</script>
+</body>
+</html>
